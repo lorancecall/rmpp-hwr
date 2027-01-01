@@ -42,9 +42,9 @@ Older ways, for developers and old installs:
   `vellum del rmpp-hwr rmpp-hwr-ko` (and any other model packages). `rmpp-textobj`, `rmpp-lang` and `rmpp-preload`
   stay while other add-ons use them; remove them the same way if nothing else does.
 - **What stays:** your data in `/home/root/.local/share/rmpp-hwr/` (conversion records, practice pages, models you
-  trained) and the settings in `/home/root/.config/rmpp-hwr/`. Text objects already on your pages stay as pen
-  strokes, with their records in `/home/root/.local/share/rmpp-textobj/objects.json`. Delete these by hand to start
+  trained) and the settings in `/home/root/.config/rmpp-hwr/`. Delete these by hand to start
   fresh, or use step 3 of [uninstall.md](https://github.com/lorancecall/rmpp-packages/blob/main/docs/uninstall.md).
+  Text objects already on your pages stay as pen strokes that still carry their text.
 - **A `hwr install`:** `tools/hwr uninstall` (`--purge` also deletes the data folder).
 - **Everything rmpp, and before a factory reset:** [uninstall.md](https://github.com/lorancecall/rmpp-packages/blob/main/docs/uninstall.md).
 
