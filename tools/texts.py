@@ -40,7 +40,8 @@ def build(out):
             if missing:
                 sys.exit(f"{meta_f}: no text file for topic(s) {', '.join(missing)}")
             add(f"{d.name}/meta.json", (json.dumps(meta, ensure_ascii=False, indent=1) + "\n").encode("utf-8"))
-            print(f"{d.name}: {', '.join(f'{k} ({v['lines']})' for k, v in meta['topics'].items())}")
+            counts = ", ".join(f"{k} ({v['lines']})" for k, v in meta["topics"].items())
+            print(f"{d.name}: {counts}")
     print(f"wrote {out}")
 
 
