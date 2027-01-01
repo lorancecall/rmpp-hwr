@@ -1,7 +1,7 @@
 # Teaching the recognizer your handwriting
 
 How handwriting goes from the Paper Pro to a personal model and back. Every step on the PC is one `hwr`
-command (`rmpp-hwr/tools/hwr`, or `hwr.cmd` on Windows).
+command: `tools/hwr` in this repository, `tools\hwr.cmd` on Windows. Below it is written `hwr`.
 
 ```
  Paper Pro                               PC                                   training GPU (local or Slurm)
@@ -57,11 +57,12 @@ hwr tidy                             # move older practice notebooks into "hwr-d
 
 ## 2. Convert pages you write anyway
 
-1. On a page with handwriting: toolbar, Convert menu, **Convert page**. The text is typed on a new page
-   right after it. A copy of the handwriting is kept on the Paper Pro at that moment, so editing or deleting
-   the handwritten page later does not change the sample.
-2. Fix the mistakes on the typed page. Deleting a junk line (a stray mark read as "/") is fine.
-3. Convert menu, **Done correcting**. Only conversions marked like this are used for training. You can
+1. Turn on **Settings > Handwriting > Collect training data > Save conversions** (off by default: nothing is saved).
+2. On a page with handwriting: toolbar, Convert menu, **Convert page**. The text is typed on a new page
+   right after it. Both pages are copied to the notebook `hwr-db/<language>/Conversions`, with a copy of the
+   handwriting, so editing or deleting the original pages later does not change the sample.
+3. Fix the mistakes on the typed page in **Conversions**. Deleting a junk line (a stray mark read as "/") is fine.
+4. Convert menu, **Done correcting**. Only conversions marked like this are used for training. You can
    keep editing afterwards: the text is read again at every `hwr pull`. Tap again to undo.
 
 Check what is saved in **Settings > Handwriting > Collect training data**: each record is one handwritten
@@ -132,15 +133,6 @@ hwr rollback           # go back to the previous model
 ```
 
 Each deployed model gets the next version name, `rmpp-hwr-korean-v0.1`, `-v0.2`, ...; the training run it came from
-is recorded in `hwr-train/out/releases.json` (`hwr models` lists both). Settings > Handwriting > Model then shows
+is recorded in `hwr-train/out/releases.json` (`hwr models` lists both). Settings > Handwriting > Language then shows
 "rmpp-hwr-korean-v0.3 (error NN%)". The base model is `rmpp-hwr-korean-base`. Only deploy a model that scores lower
 than the one on the Paper Pro.
-
-## Status (2026-11-10)
-
-- Collected: 100 lines (rmpp-practice-1 and -2, one corrected page). `rmpp-practice-100` is on the
-  Paper Pro, not written yet.
-- The first fine-tuned models were worse on your handwriting than the base model (0.32 and up vs 0.257),
-  so the Paper Pro still runs the base model. The training setup is being investigated (training-mode
-  forward pass, mixed precision, BatchNorm, English forgetting).
-- `fetch`, `deploy`, `rollback` and `train` have not been run end to end yet.

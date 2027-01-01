@@ -1,7 +1,7 @@
 # collect: handwriting to training data
 
-PC-side tool. Reads (never writes) the Paper Pro over ssh and turns your handwriting into
-`line image <TAB> text` pairs for the Korean/English/digit recognizer. One file: `collect.py`.
+PC-side tool. Reads the Paper Pro over ssh (it changes something there only with `pull --delete`) and turns your
+handwriting into `line image <TAB> text` pairs for the Korean/English/digit recognizer. One file: `collect.py`.
 
 ```
 python -m venv .venv && .venv/Scripts/pip install -r requirements.txt
@@ -21,7 +21,8 @@ images look like what the model sees at inference.
 ## Commands
 
 ```
-# pull everything new (read-only: ssh cat/grep only)
+# pull everything new (read-only without --delete; --delete removes corrected conversions from the Paper Pro and
+# moves fully written practice notebooks to its trash, with one xochitl restart)
 python -I collect.py pull --host 10.11.99.1 --out data [--user root] [--key ~/.ssh/id_ed25519_rmpp] [--sidecar practice.json]
 
 # debug: render a page and its lines (page.png has red boxes for the detected lines)
@@ -40,16 +41,18 @@ python -I collect.py practice2 --out practice-v2.pdf --pages 8 --seed 1 --lang k
 data/dataset.tsv                       all pairs: samples/<..>/lines/NN.png <TAB> text (paths relative to data/)
 data/samples/<time>_<srcPage>/         one conversion
     original.rm original.png lines/NN.png converted.txt corrected.txt meta.json
-    pairs.tsv                          when original line count == corrected line count
-    needs_review.txt                   otherwise (explains the mismatch)
+    pairs.tsv                          corrected samples: each line image with its text (matched by content when
+                                       the typed page has a different number of lines)
+    needs_review.txt                   when the lines cannot be matched (explains why)
+    waiting.txt                        not marked "Done correcting" yet
 data/samples/practice_<docId>/NNN.png, pairs.tsv, meta.json    practice bands, label = prompt text
 data/practice/*.json                   sidecars remembered between pulls
 ```
 
 - `meta.json` has `edited` (corrected != converted). Unedited samples are kept; filter on `edited`
   if you only want the recognizer's mistakes.
-- Incremental: a conversion sample that already exists is skipped; a practice doc is re-processed only
-  when its strokes changed. `dataset.tsv` is rebuilt from all `pairs.tsv` files each time, so you can
+- Incremental: a conversion sample is re-processed only when its typed page or its "Done correcting" mark changed,
+  a practice doc only when its strokes changed. `dataset.tsv` is rebuilt from all `pairs.tsv` files each time, so you can
   hand-fix a `needs_review` sample (write its `pairs.tsv`) and run `pull` again.
 - Blank lines are ignored on both sides when counting lines.
 - Practice strokes are assigned to a band by the vertical centre of each stroke (60 px above to

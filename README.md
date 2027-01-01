@@ -37,6 +37,8 @@ has **rmpp setup**, the installer for all rmpp add-ons.
 - The Korean model `rmpp-hwr-ko` is ticked by default; `rmpp-textobj`, `rmpp-lang` and `rmpp-preload` are
   installed with it ([all packages and dependencies](https://github.com/lorancecall/rmpp-packages/blob/main/docs/packages.md)).
 - After a reMarkable OS update: **Restore** in rmpp setup.
+- The `hwr` command (practice notebooks, sharing them, training) runs on your computer from a clone of this
+  repository, as `tools/hwr`: [WORKFLOW.md](WORKFLOW.md#setup-once).
 - Installing without rmpp setup, uninstalling, using it next to other mods, and building: [docs/install.md](docs/install.md).
 
 ## Use
@@ -58,7 +60,7 @@ Details: [docs/usage.md](docs/usage.md).
 
 Every language gets better with more handwriting, and that is what
 [rmpp-hwr-db](https://github.com/lorancecall/rmpp-hwr-db) collects. The Korean model is fine-tuned on it, still from
-a few writers, and each new writer makes it read more hands. The other languages use base models, general text
+one writer, and each new writer makes it read more hands. The other languages use base models, general text
 recognizers that read neat handwriting but miss more of it; they get fine-tuned once there is handwriting in that
 language. Write a few practice pages in your language and share them:
 [**join as a writer**](https://lorancecall.github.io/rmpp-hwr-db/). Meanwhile, you can also train a model on your
