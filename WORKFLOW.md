@@ -32,7 +32,7 @@ command (`rmpp-hwr/tools/hwr`, or `hwr.cmd` on Windows).
 ```
 hwr practice 100                     # rmpp-practice-100: 100 lines, mixed story / talk / notes
 hwr practice 30 --text talk          # only conversations
-hwr practice 60 --text my-notes.txt  # your own text
+hwr practice 60 --text my-notes.txt  # your own text, for your own model only
 hwr practice --list                  # which texts exist, how many lines each
 hwr practice --v2                    # structured pages (8): your language + English + digits
 hwr practice --v2 --lang en          # English + digits
@@ -44,6 +44,10 @@ hwr tidy                             # move older practice notebooks into "hwr-d
 - The sentence is the label, so nothing needs correcting. This is the fastest way to collect data.
 - Text files: one line per box (long lines are wrapped at spaces), a blank line between passages.
   Built-in texts are in `collect/texts/<language>/` (`ko`, `en`). Passages used in earlier notebooks are picked last.
+- A notebook made from your own text file is never shared: `hwr contribute` takes structured pages and line
+  notebooks known to hold only the built-in texts. Line notebooks made before this was recorded are left out too.
+  It lists every sentence and sends nothing until you type `yes`. Files you put into `collect/texts/` count as
+  built-in texts, so keep private ones elsewhere.
 - Structured pages (`--v2`) practise a language mix: the language from `--lang` (or `HWR_LANG` in `.env`,
   default `ko`) + English + digits. `hwr contribute` puts them in the dataset folder of that language
   (`data/<language>/` in rmpp-hwr-db). Other languages: the "Add a language" issue form of rmpp-hwr-db; adding
@@ -80,8 +84,10 @@ hwr pull --delete  # same, then clean up the Paper Pro (below)
 - Practice notebook layouts (sidecars) come from the PC and from the Paper Pro's registry
   (`/home/root/.local/share/rmpp-hwr/practice/<doc_id>.json`, written by `hwr practice` and by notebooks made
   on the Paper Pro).
-- Waiting (not corrected) ones stay on the Paper Pro. A record deleted on the Paper Pro before it was pulled is
-  removed on the PC too.
+- Waiting (not corrected) ones stay on the Paper Pro. When you delete a record there, its copy on the PC goes too,
+  unless it is corrected or has a `pairs.tsv`. If the Paper Pro has no records at all (after a reset or a
+  reinstall), nothing on the PC is deleted.
+- Lasso conversions and "into the page" conversions are saved as an image without pen strokes; `hwr pull` skips them.
 - If the handwriting has a different number of lines from the typed page, lines are matched by content;
   unmatched lines are left out. If even that is impossible, the sample says `needs_review.txt`.
 - If the Paper Pro falls asleep during a pull, earlier results are kept; wake it and run `hwr pull` again.

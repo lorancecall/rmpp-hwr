@@ -7,12 +7,15 @@
                            corrected conversions -> hwr-data/collected; nothing on the tablet changes unless
                            --delete (corrected conversions removed, fully written notebooks to the trash)
   hwr practice [N] [--text story|talk|notes|FILE.txt]... [--list]
-                           new notebook rmpp-practice-N (N lines, default 100) from the texts, onto the tablet
+                           new notebook rmpp-practice-N (N lines, default 100) from the texts, onto the tablet;
+                           notebooks from your own FILE.txt are for your own model, `contribute` leaves them out
   hwr practice --v2 [N] [--lang ko|en]
                            structured pages (N pages, default 8) for your language + English + digits;
                            notebooks go into the tablet folder "hwr-db/<lang>"
   hwr tidy [--lang ko]     move older practice notebooks (top level or "hwr-db") into "hwr-db/<lang>"
-  hwr contribute [--lang ko]  share practice pages with rmpp-hwr-db (data/<lang>/); --lang: only that language
+  hwr contribute [--lang ko]  share practice pages with rmpp-hwr-db (data/<lang>/); --lang: only that language.
+                           Structured pages, and line notebooks known to hold only the built-in texts; lists every
+                           sentence and asks before anything is sent
   hwr upload               copy hwr-data/collected to the training work dir (data/personal)
   hwr train [NAME]         upload, then personal synth -> fine-tune -> export + judge (see train/README.md)
   hwr status               training jobs and the last lines of the newest log
@@ -232,10 +235,18 @@ FOLDER = "hwr-db"   # tablet folder; practice notebooks in FOLDER/<lang>/ (pull 
 
 def find_folder(name, parent=""):
     """Id of the tablet folder (CollectionType) `name` inside `parent` ("" = top level), or None."""
-    ids = ssh(TABLET, f"cd {XOCHITL} && for f in $(grep -l CollectionType *.metadata 2>/dev/null); do "
-                      f"grep -q 'visibleName.: .{name}.' $f && grep -q 'parent.: .{parent}.' $f && "
-                      f"! grep -q 'deleted.: true' $f && echo ${{f%.metadata}}; done; true", capture=True).split()
-    return ids[0] if ids else None
+    out = ssh(TABLET, f"cd {XOCHITL} && for f in $(grep -l CollectionType *.metadata 2>/dev/null); do "
+                      "echo; echo \"== ${f%.metadata}\"; cat $f; done; true", capture=True)
+    for part in re.split(r"^== ", out, flags=re.M)[1:]:
+        fid, _, text = part.partition("\n")
+        try:
+            m = json.loads(text)
+        except ValueError:
+            continue
+        if m.get("type") == "CollectionType" and m.get("visibleName") == name and m.get("parent", "") == parent \
+                and not m.get("deleted"):
+            return fid.strip()
+    return None
 
 
 def new_folder(stage, name, parent=""):
@@ -997,43 +1008,72 @@ def anonymize(strokes_json, writer):
     return out
 
 
+def shareable(template):
+    """Only printed sentences go into the dataset: structured pages (built from the bundled texts), and line
+    notebooks whose sidecar says they hold no text of the writer's own. Notebooks without that mark (made before
+    it existed) may hold anything, so they are left out."""
+    return template.get("format") == "rmpp-hwr/practice@2" or template.get("own_text") is False
+
+
 def cmd_contribute(a):
-    """Share practice v2 pages with the open dataset: anonymize, commit to a branch of a fork, open a PR."""
+    """Share practice pages with the open dataset: anonymize, show them and ask, commit to a branch of a fork,
+    open a PR."""
     repo = cfg("HWR_DB_REPO", "lorancecall/rmpp-hwr-db")
     w = writer_info(a.consent)
     if not w.get("consent_issue"):
         sys.exit(f"First join (consent form): https://github.com/{repo}/issues/new?template=join.yml\n"
                  f"then run: hwr contribute --consent <issue number>")
     files = sorted(COLLECTED.glob("samples/practice_*/strokes.json"))
+    tmpl = {f: json.loads(f.read_text(encoding="utf-8"))["template"] for f in files}
     if a.lang:     # only notebooks of this language (the first language of their mix)
-        files = [f for f in files if (json.loads(f.read_text(encoding="utf-8"))["template"].get("languages")
-                                      or OLD_MIX)[0] == a.lang]
+        files = [f for f in files if (tmpl[f].get("languages") or OLD_MIX)[0] == a.lang]
+    for f in files:
+        if not shareable(tmpl[f]):
+            print(f"left out {f.parent.name}: " + ("made from your own text" if tmpl[f].get("own_text") else
+                                                   "line notebook of unknown origin (it may hold your own text)"))
+    files = [f for f in files if shareable(tmpl[f])]
     if not files:
-        sys.exit("no practice v2 pages collected yet: `hwr practice --v2`, write them, then `hwr pull`")
+        sys.exit("no practice pages to share yet: `hwr practice --v2`, write them, then `hwr pull`")
     import hashlib
     shared = w.get("shared", {})
     if isinstance(shared, list):                          # older writer.json: names only
         shared = {k: "" for k in shared}
-    digest = {f.parent.name: hashlib.sha256(f.read_bytes()).hexdigest()[:16] for f in files}
-    # new notebooks, and notebooks written further since the last contribution (their pages are replaced)
+    # exclude.txt lines count too, so a line excluded after sharing is taken out of the shared pages
+    skipped = {f: "\n".join(sorted(p for p in excluded() if p.startswith(f"samples/{f.parent.name}/"))) for f in files}
+    digest = {f.parent.name: hashlib.sha256(f.read_bytes() + skipped[f].encode()).hexdigest()[:16] for f in files}
+    # new notebooks, and notebooks changed since the last contribution (their pages are replaced)
     todo = files if a.all else [f for f in files if shared.get(f.parent.name) != digest[f.parent.name]]
     if not todo:
         print("everything collected is already shared"); return
+    wid = w["writer"]
+    pages = {f: anonymize(f, wid) for f in todo}
+    print("These pages will be public (CC BY 4.0):")
+    for f in todo:
+        for _, pi, rec in pages[f]:
+            print(f"  {f.parent.name} page {pi + 1}: {len(rec['strokes'])} strokes")
+            for it in rec["items"]:
+                print(f"    {it['text']}")
+    if not a.dry_run:
+        try:
+            answer = input("Send them? Type yes: ").strip().lower()
+        except EOFError:
+            answer = ""
+        if answer != "yes":
+            sys.exit("nothing sent")
     clone = DATA / "rmpp-hwr-db"
     if not clone.exists():
         run(["gh", "repo", "clone", repo, str(clone)])
     git = lambda *x, **k: run(["git", "-C", str(clone), *x], **k)
     git("fetch", "-q", "origin"); git("checkout", "-q", "-B", "main", "origin/main")
-    wid = w["writer"]
-    branch = f"contrib/{wid[:8]}-{dt.datetime.now().strftime('%Y%m%d%H%M')}"
-    git("checkout", "-q", "-b", branch)
+    branch = f"contrib/{wid[:8]}-{dt.datetime.now().strftime('%Y%m%d%H%M%S')}"
+    git("checkout", "-q", "-B", branch)
     meta = {"writer": wid, "consent_issue": w["consent_issue"], "license": "CC-BY-4.0"}
     for k in ("handedness", "age_band"):
         if w.get(k): meta[k] = w[k]
     n = 0
     for f in todo:
         q = json.loads((f.parent / "qc.json").read_text(encoding="utf-8")) if (f.parent / "qc.json").exists() else {}
-        recs = anonymize(f, wid)
+        recs = pages[f]
         if not recs:
             continue
         # one folder per language: data/<the writer's language (first of the mix)>/<writer>/
@@ -1041,12 +1081,19 @@ def cmd_contribute(a):
         wdir.mkdir(parents=True, exist_ok=True)
         (wdir / "writer.json").write_text(json.dumps(meta, indent=1) + "\n", encoding="utf-8", newline="\n")
         for session, pi, rec in recs:
-            rec["qc"] = [x for x in q.get("items", []) if x["page"] == pi]
+            rec["qc"] = [x for x in q.get("items", []) if x["id"] in {i["id"] for i in rec["items"]}]
             dst = wdir / session / f"page-{pi:02d}.json"
             dst.parent.mkdir(parents=True, exist_ok=True)
             dst.write_text(json.dumps(rec, ensure_ascii=False, separators=(",", ":")) + "\n", encoding="utf-8", newline="\n")
             n += 1
     git("add", "data")
+    shared = {**shared, **{f.parent.name: digest[f.parent.name] for f in todo}}
+    if subprocess.run(["git", "-C", str(clone), "diff", "--cached", "--quiet"]).returncode == 0:
+        print("the dataset has these pages already")
+        if not a.dry_run:
+            w["shared"] = shared
+            (DATA / "writer.json").write_text(json.dumps(w, indent=1), encoding="utf-8")
+        return
     # Anonymous author on purpose. The address must not belong to anyone: GitHub credits a commit to whichever
     # account owns its email (contributor@users.noreply.github.com is a real user). .invalid is reserved (RFC 2606).
     run(["git", "-C", str(clone), "-c", "user.name=rmpp-hwr contributor",
@@ -1063,7 +1110,7 @@ def cmd_contribute(a):
          "--title", f"Handwriting pages from writer {wid[:8]}",
          "--body", f"Consent: #{w['consent_issue']}\n\n{n} practice page(s), format `{DB_FORMAT}`. "
                    "Created with `hwr contribute`; no personal data."])
-    w["shared"] = {**shared, **{f.parent.name: digest[f.parent.name] for f in todo}}
+    w["shared"] = shared
     (DATA / "writer.json").write_text(json.dumps(w, indent=1), encoding="utf-8")
 
 
@@ -1119,7 +1166,9 @@ def cmd_install(a):
         for n in ("librmpp-hwr-ui.so", "librmpp_hwr.so", "libonnxruntime.so"):
             if not (cache / n).exists() or tag == "latest":
                 print(f"downloading {n} ({tag})")
-                urllib.request.urlretrieve(f"{base}/{n}", cache / n)
+                part = cache / f"{n}.part"        # a broken download must not stay under the real name
+                urllib.request.urlretrieve(f"{base}/{n}", part)
+                os.replace(part, cache / n)
         ui_so, rec_so, ort_so = cache / "librmpp-hwr-ui.so", cache / "librmpp_hwr.so", cache / "libonnxruntime.so"
     preload_rmpp = ssh(TABLET, f"test -x {PRELOAD_DIR}/launch && echo ok || true", capture=True).strip() == "ok"
     if not preload_rmpp and not ssh(TABLET, "test -d /usr/lib/rmpp-preload.d && echo ok || true", capture=True).strip():
@@ -1281,7 +1330,8 @@ def main():
     p.set_defaults(f=cmd_pull)
     p = sp.add_parser("practice", help="new practice notebook rmpp-practice-<count> on the tablet")
     p.add_argument("count", nargs="?", type=int, help="lines to write (default 100); with --v2: pages (default 8)")
-    p.add_argument("--text", action="append", help="story / talk / notes / your own .txt (repeatable; default all)")
+    p.add_argument("--text", action="append", help="story / talk / notes / your own .txt (repeatable; default all); "
+                   "`contribute` never shares a notebook made from your own .txt")
     p.add_argument("--list", action="store_true", help="show the available texts")
     p.add_argument("--no-upload", action="store_true", help="only write the PDF")
     p.add_argument("--v2", action="store_true", help="structured pages (cells, guides, sizes); count = pages")
@@ -1331,7 +1381,8 @@ def main():
     p.set_defaults(f=cmd_uninstall)
     sp.add_parser("sync").set_defaults(f=cmd_sync)
     sp.add_parser("setup").set_defaults(f=cmd_setup)
-    p = sp.add_parser("contribute", help="share practice v2 pages with the open dataset (anonymized PR)")
+    p = sp.add_parser("contribute", help="share practice pages with the open dataset (anonymized PR); "
+                       "lists them and asks first, never your own texts")
     p.add_argument("--consent", type=int, help="number of your join issue in the dataset repo (once)")
     p.add_argument("--all", action="store_true", help="also re-share pages shared before")
     p.add_argument("--dry-run", action="store_true", help="commit locally, do not push or open a PR")

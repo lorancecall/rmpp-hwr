@@ -1,6 +1,7 @@
 """Turn handwriting on a reMarkable Paper Pro into line-image/text training pairs.
 
-Commands: pull | practice | make-doc | render   (see README.md). Never writes to the tablet.
+Commands: pull | practice | make-doc | render   (see README.md). Writes to the tablet only with
+`pull --delete`.
 """
 import argparse, hashlib, io, json, logging, os, random, re, shlex, shutil, subprocess, sys, time, urllib.request, uuid
 from pathlib import Path
@@ -331,6 +332,18 @@ def sample_name(c):
     return re.sub(r"[^0-9A-Za-z]", "", c["time"]) + "_" + c["src"]
 
 
+def sample_meta(d):
+    """meta.json of a pulled sample; {} when it is missing or broken (an interrupted pull)."""
+    try:
+        return json.loads((d / "meta.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+
+
+def is_confirmed(d):
+    return bool(sample_meta(d).get("confirmed"))
+
+
 META_V = 2   # bump to re-process pulled conversions after a pairing change
 
 
@@ -369,27 +382,31 @@ def align(rec, cor, gap=0.6, worst=0.8):
 
 def pull_conversion(tab, c, out):
     d = out / "samples" / sample_name(c)
+    if c.get("ink") and not c["ink"].endswith(".rm"):   # lasso / page-replace: an image of the ink, no strokes
+        return "image only, not collected"
     dst = tab.cat_opt(f"{XO}/{c['doc']}/{c['dst']}.rm")
     if dst is None:
         return "ssh failed, kept the previous result"
     dst = dst or None
-    if (d / "meta.json").exists() and dst is not None and (d / "corrected.txt").exists() and \
+    if dst is None and ((d / "pairs.tsv").exists() or is_confirmed(d)):
+        return "typed page gone, kept the previous result"
+    m = sample_meta(d)
+    if m and dst is not None and (d / "corrected.txt").exists() and \
             (d / "corrected.txt").read_text(encoding="utf-8") == "\n".join(clean(page_text(dst))) + "\n" and \
-            json.loads((d / "meta.json").read_text()).get("confirmed") == bool(c.get("corrected")) and \
-            json.loads((d / "meta.json").read_text()).get("v") == META_V:
-        m = json.loads((d / "meta.json").read_text())
+            m.get("confirmed") == bool(c.get("corrected")) and m.get("v") == META_V:
         return "unchanged (corrected)" if m["pairs"] else ("needs review" if m["confirmed"] else "waiting for your correction")
     # the copy of the recognized ink (newer records) wins over the page, which may have been edited or deleted since
     src = tab.cat(f"{JSONL.rsplit('/', 1)[0]}/{c['ink']}") if c.get("ink") else None
     src = src or tab.cat(f"{XO}/{c['doc']}/{c['src']}.rm")
     if src is None:
         return "src page missing on tablet"
+    strokes = read_strokes(src)              # an unreadable page raises here, before earlier results are touched
+    corrected = None if dst is None else clean(page_text(dst))
     shutil.rmtree(d / "lines", ignore_errors=True)
     for f in ("pairs.tsv", "needs_review.txt", "waiting.txt"):
         (d / f).unlink(missing_ok=True)
     d.mkdir(parents=True, exist_ok=True)
     (d / "original.rm").write_bytes(src)
-    strokes = read_strokes(src)
     converted = clean(c.get("lines", []))
     (d / "converted.txt").write_text("\n".join(converted) + "\n", encoding="utf-8")
     meta = {"time": c["time"], "doc": c["doc"], "src": c["src"], "dst": c["dst"], "pairs": False, "edited": False,
@@ -403,7 +420,6 @@ def pull_conversion(tab, c, out):
         if dst is None:
             (d / "needs_review.txt").write_text("typed page (dst) not found on the tablet\n")
         else:
-            corrected = clean(page_text(dst))
             (d / "corrected.txt").write_text("\n".join(corrected) + "\n", encoding="utf-8")
             meta["edited"] = corrected != converted
             if not meta["confirmed"]:
@@ -463,11 +479,16 @@ def pull_practice(tab, out, sidecars, y_off):
         meta = json.loads(tab.cat(path) or b"{}")
         if not meta.get("visibleName", "").startswith("rmpp-practice") or meta.get("deleted"):
             continue
-        content = json.loads(tab.cat(f"{XO}/{doc}.content") or b"{}")
+        try:
+            content = json.loads(tab.cat(f"{XO}/{doc}.content") or b"")
+        except ValueError:   # a dropped connection must not turn into "no pages" and empty the earlier results
+            print(f"practice {doc}: could not read its page list, kept the previous result")
+            continue
         pages = [p["id"] for p in content.get("cPages", {}).get("pages", []) if "deleted" not in p] \
             or content.get("pages", [])
+        # a single sidecar without a doc_id (not made by make-doc) is taken to be this notebook's
         side = next((s for s in sidecars if s.get("doc_id") == doc), None) or \
-            (sidecars[0] if len(sidecars) == 1 else None)
+            (sidecars[0] if len(sidecars) == 1 and not sidecars[0].get("doc_id") else None)
         if side is None:
             print(f"practice {doc}: no sidecar json (pass --sidecar FILE.json written by make-doc)")
             continue
@@ -476,11 +497,15 @@ def pull_practice(tab, out, sidecars, y_off):
         if any(r is None for r in rms):   # a dropped connection must not overwrite earlier results
             print(f"practice {doc}: ssh failed while reading pages, kept the previous result")
             continue
-        written = sum(1 for r in rms if r and read_strokes(r))
+        try:
+            written = sum(1 for r in rms if r and read_strokes(r))
+        except Exception as e:  # noqa: BLE001 - one unreadable notebook must not stop the pull
+            print(f"practice {doc}: unreadable page ({type(e).__name__}: {e}), kept the previous result")
+            continue
         if written >= side.get("pages", len(rms)) > 0:
             done.append(doc)
         digest = hashlib.sha1(b"".join(r or b"" for r in rms)).hexdigest()
-        if (d / "meta.json").exists() and json.loads((d / "meta.json").read_text())["sha1"] == digest:
+        if sample_meta(d).get("sha1") == digest:
             print(f"practice {doc}: unchanged")
             continue
         d.mkdir(parents=True, exist_ok=True)
@@ -513,6 +538,8 @@ def pull_practice(tab, out, sidecars, y_off):
         # raw pen data in the same layout as practice v2 (one "line" item per band), for the open dataset
         tmpl = {"format": "rmpp-hwr/practice@1", "page_px": side.get("page_px", [1620, 2160]), "dpi": side.get("dpi", 229),
                 "seed": side.get("seed", 0), "page_kinds": ["lines"] * len(rms), "items": items}
+        if "own_text" in side:   # `hwr contribute` shares line notebooks only when this is there and false
+            tmpl["own_text"] = side["own_text"]
         (d / "strokes.json").write_text(json.dumps({"format": "rmpp-hwr/strokes@1", "template": tmpl, "pages": full_pages,
                                                     "assign": assign}, ensure_ascii=False), encoding="utf-8")
         (d / "pairs.tsv").write_text("\n".join(rows) + "\n", encoding="utf-8")
@@ -587,7 +614,11 @@ def cmd_pull(a):
         except (ValueError, KeyError, TypeError):
             continue
         live.add(sample_name(c))
-        r = pull_conversion(tab, c, out)
+        try:
+            r = pull_conversion(tab, c, out)
+        except Exception as e:  # noqa: BLE001 - one unreadable record must not stop the pull
+            r = "unreadable, skipped"
+            print(f"{sample_name(c)}: {type(e).__name__}: {e}")
         counts[r] = counts.get(r, 0) + 1
         print(sample_name(c), r)
         if r in ("corrected", "unchanged (corrected)"):
@@ -606,11 +637,13 @@ def cmd_pull(a):
                 meta["moved"] = True
                 m.write_text(json.dumps(meta, indent=1), encoding="utf-8")
             print(f"{len(moved)} corrected conversions moved to the PC and removed from the tablet")
-    # conversions deleted on the tablet (Settings > Handwriting) are removed here too; moved ones stay
-    if reachable:
+    # Conversions deleted on the tablet (Settings > Handwriting) are removed here too, but never corrected ones or
+    # ones with pairs.tsv. No records at all (reinstalled or reset tablet, "Delete all") removes nothing.
+    if live:
         for d in (out / "samples").iterdir():
             if d.is_dir() and not d.name.startswith("practice_") and d.name not in live and \
-                    not json.loads((d / "meta.json").read_text()).get("moved"):
+                    (d / "meta.json").exists() and not (d / "pairs.tsv").exists() and \
+                    not sample_meta(d).get("moved") and not is_confirmed(d):
                 shutil.rmtree(d)
                 print(d.name, "removed (deleted on the tablet)")
     if counts:
@@ -759,8 +792,11 @@ def cmd_practice(a):
         if a.count > len(pool):
             sys.exit(f"only {len(pool)} built-in prompts")
         chosen = random.Random(a.seed).sample(pool, a.count)
+        own = False
     else:
-        chosen = pick_from_texts(text_files(a.text), a.count, a.avoid or [], a.seed)
+        files = text_files(a.text)
+        chosen = pick_from_texts(files, a.count, a.avoid or [], a.seed)
+        own = any(TEXTS not in f.resolve().parents for f in files)   # the writer's own text: never contributed
     out = Path(a.out)
     out.parent.mkdir(parents=True, exist_ok=True)
     c = canvas.Canvas(str(out), pagesize=(PX_W * PT, PX_H * PT))
@@ -796,7 +832,8 @@ def cmd_practice(a):
         if slot == PER_PAGE - 1 or n == len(chosen) - 1:
             c.showPage()
     c.save()
-    side = {"page_px": [PX_W, PX_H], "dpi": DPI, "pages": npages, "seed": a.seed, "prompts": items}
+    side = {"page_px": [PX_W, PX_H], "dpi": DPI, "pages": npages, "seed": a.seed, "own_text": own,
+            "prompts": items}
     out.with_suffix(".json").write_text(json.dumps(side, ensure_ascii=False, indent=1), encoding="utf-8")
     print(f"{out}: {npages} pages, {len(items)} prompts; sidecar {out.with_suffix('.json')}")
 
